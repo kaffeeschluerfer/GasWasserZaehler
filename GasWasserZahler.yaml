@@ -1,0 +1,290 @@
+# ================== Geräte- und Boot-Konfiguration ==================
+# Definition des ESPHome-Knotens sowie Initialisierungslogik beim Start.
+# Beim Booten werden die internen Pulszähler ggf. aus Home-Assistant-
+# Werten rekonstruiert, um Zählerverluste nach Reboots zu vermeiden.
+# ===================================================================
+esphome:
+  name: gaszahler
+  friendly_name: Gaszähler
+
+  on_boot:
+    priority: -100
+    then:
+      # ================= Gaszähler-Wiederherstellung =================
+      # Falls der Pulszähler durch Reboot auf 0 fällt, aber in Home Assistant
+      # bereits ein gültiger Gesamtverbrauch existiert, wird der
+      # interne Pulszähler daraus rückgerechnet.
+      #================================================================
+      - lambda: |-
+          if (id(total_pulses_gas) == 0 && !isnan(id(ha_gas_backup).state)) {
+            id(total_pulses_gas) = id(ha_gas_backup).state / id(impuls_ratio_gas);
+          }
+
+      # ================= Wasserzähler-Wiederherstellung ==============
+      # Entspricht der Gas-Logik, jedoch für den Wasserzähler.
+      #================================================================
+      - lambda: |-
+          if (id(total_pulses_wasser) == 0 && !isnan(id(ha_water_backup).state)) {
+            id(total_pulses_wasser) = id(ha_water_backup).state / id(impuls_ratio_wasser);
+          }
+
+
+
+# ================== ESP32 Hardware-Definition ==================
+# Auswahl des verwendeten Boards und des ESP-IDF Frameworks.
+# =================================================================
+esp32:
+  board: esp32-c6-devkitc-1
+  framework:
+    type: esp-idf
+
+
+
+# ================== Logging-Konfiguration ==================
+# Serielle Logs zur Diagnose. Kann zur Stromersparnis
+# reduziert oder deaktiviert werden.
+# ===========================================================
+logger:
+#  level: WARN
+
+
+
+# ================== Home Assistant API ==================
+# Native, verschlüsselte Anbindung an Home Assistant.
+# =======================================================
+api:
+  encryption:
+    key: !secret api_encryption
+
+
+
+# ================== OTA Update ==================
+# Ermöglicht drahtlose Firmware-Updates.
+# ================================================
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+
+
+# ================== WLAN-Konfiguration ==================
+# WLAN-Anbindung mit reduzierter Sendeleistung.
+# Zusätzlich Fallback-Hotspot bei Verbindungsproblemen.
+# =======================================================
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: light
+  output_power: 8.5dB
+
+  ap:
+    ssid: "Gaszahler Fallback Hotspot"
+    password: !secret ap_fallback_pw
+
+captive_portal:
+
+
+
+# ================== Globale Variablen ==================
+# Persistente und flüchtige Systemzustände:
+# - Pulszähler für Gas und Wasser
+# - Umrechnungsfaktoren (Impulse → m³)
+# - Zustand und Sperre des Heizungsrelais
+# ======================================================
+globals:
+  - id: total_pulses_gas
+    type: uint32_t
+    restore_value: true
+    initial_value: '0'
+
+  - id: impuls_ratio_gas
+    type: float
+    restore_value: false
+    initial_value: '0.01'
+
+  - id: total_pulses_wasser
+    type: uint32_t
+    restore_value: true
+    initial_value: '0'
+
+  - id: impuls_ratio_wasser
+    type: float
+    restore_value: false
+    initial_value: '0.01'
+
+  - id: relais_state
+    type: bool
+    restore_value: true
+    initial_value: 'false'
+
+  - id: relais_busy
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+
+
+
+# ================== Impuls-Eingänge ==================
+# GPIO-basierte Zählimpulse für Gas- und Wasserzähler.
+# Entprellung erfolgt per Softwarefilter.
+# Jeder gültige Impuls erhöht den internen Zähler.
+# ====================================================
+binary_sensor:
+  - platform: gpio
+    id: gas_pulse_counter
+    name: "Gaszaehler_Impuls"
+    pin:
+      number: GPIO22
+      mode: INPUT
+      inverted: true
+    filters:
+      - delayed_on: 100ms
+      - delayed_off: 100ms
+    on_press:
+      then:
+        - lambda: |-
+            id(total_pulses_gas)++;
+        - light.turn_on:
+            id: status_led
+            red: 100%
+            green: 90%
+            blue: 0%
+            brightness: 50%
+        - delay: 2s
+        - light.turn_off: status_led
+
+  - platform: gpio
+    id: water_pulse_counter
+    name: "Wasserzaehler_Impuls"
+    pin:
+      number: GPIO23
+      mode: INPUT
+      inverted: true
+    filters:
+      - delayed_on: 100ms
+      - delayed_off: 100ms
+    on_press:
+      then:
+        - lambda: |-
+            id(total_pulses_wasser)++;
+        - light.turn_on:
+            id: status_led
+            red: 0%
+            green: 0%
+            blue: 100%
+            brightness: 50%
+        - delay: 2s
+        - light.turn_off: status_led
+
+  - platform: status
+    name: "Gaszähler Status"
+
+
+
+# ================== Sensoren ==================
+# Berechnung der Verbräuche aus Impulszählern
+# sowie Backup-Sensoren aus Home Assistant.
+# ==============================================
+sensor:
+  - platform: homeassistant
+    id: ha_gas_backup
+    entity_id: sensor.gasverbrauch
+    internal: true
+
+  - platform: homeassistant
+    id: ha_water_backup
+    entity_id: sensor.wasserverbrauch
+    internal: true
+
+  - platform: template
+    name: "Gasverbrauch"
+    device_class: gas
+    unit_of_measurement: "m³"
+    state_class: total_increasing
+    accuracy_decimals: 2
+    update_interval: 30s
+    lambda: |-
+      return id(total_pulses_gas) * id(impuls_ratio_gas);
+
+  - platform: template
+    name: "Wasserverbrauch"
+    device_class: water
+    unit_of_measurement: "m³"
+    state_class: total_increasing
+    accuracy_decimals: 2
+    update_interval: 30s
+    lambda: |-
+      return id(total_pulses_wasser) * id(impuls_ratio_wasser);
+
+
+
+# ================== Relais-Ausgänge ==================
+# Ansteuerung des bistabilen Relais (Finder 41.61.6.005.4016) über SET/RESET.
+# =====================================================
+output:
+  - platform: gpio
+    id: relais_set
+    pin: GPIO4
+    inverted: false
+
+  - platform: gpio
+    id: relais_reset
+    pin: GPIO5
+    inverted: false
+
+
+
+# ================== Heizungsrelais-Logik ==================
+# Template-Switch mit internem Zustand und Busy-Sperre
+# zur Vermeidung gleichzeitiger Schaltimpulse Set/Reset.
+# =========================================================
+switch:
+  - platform: template
+    name: "Heizungsrelais"
+    id: heizungsrelais
+    icon: "mdi:radiator"
+    optimistic: false
+    lambda: |-
+      return id(relais_state);
+
+    turn_on_action:
+      - if:
+          condition:
+            lambda: 'return !id(relais_busy);'
+          then:
+            - lambda: 'id(relais_busy) = true;'
+            - output.turn_on: relais_set
+            - delay: 100ms
+            - output.turn_off: relais_set
+            - lambda: |-
+                id(relais_state) = true;
+                id(relais_busy) = false;
+
+    turn_off_action:
+      - if:
+          condition:
+            lambda: 'return !id(relais_busy);'
+          then:
+            - lambda: 'id(relais_busy) = true;'
+            - output.turn_on: relais_reset
+            - delay: 100ms
+            - output.turn_off: relais_reset
+            - lambda: |-
+                id(relais_state) = false;
+                id(relais_busy) = false;
+
+
+
+# ================== Status-LED ==================
+# Einzelne WS2812-LED (onboard) zur optischen Rückmeldung
+# bei Impulserfassung.
+# ===============================================
+light:
+  - platform: esp32_rmt_led_strip
+    name: "Status LED"
+    id: status_led
+    pin: GPIO8
+    rgb_order: GRB
+    chipset: ws2812
+    num_leds: 1
+    default_transition_length: 0ms
