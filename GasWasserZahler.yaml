@@ -60,7 +60,7 @@ api:
 # ================================================
 ota:
   - platform: esphome
-    password: !secret ota_password
+    encryption:
 
 
 
@@ -221,7 +221,7 @@ sensor:
   - platform: dallas_temp
     id: Warmwasserspeicher
     name: "Warmwasserspeicher"
-    address: 0x39bbc1491f64ff28 #Diese Sensor-Adresse muss vorher ausgelesen werden!
+    address: 0x39bbc1491f64ff28
     unit_of_measurement: "°C"
     accuracy_decimals: 1  
     update_interval: 60s
@@ -266,8 +266,8 @@ sensor:
       - delta: 0.5
 
   - platform: dallas_temp
-    id: aussentemp
-    name: "Aussentemperatur"
+    id: Umwelt
+    name: "Umwelt"
     address: 0x1dc878401f64ff28
     update_interval: 60s
     filters:
@@ -342,8 +342,7 @@ light:
     name: "Status LED"
     id: status_led
     pin: GPIO8
-    rgb_order: GRB
+    channel_colors: GRB
     chipset: ws2812
     num_leds: 1
     default_transition_length: 0ms
-
